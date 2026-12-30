@@ -18,7 +18,7 @@ UNSUPPORTED = (
     r"january|february|march|april|june|july|august|september|october|november|december|20\d\d)\b"
 )
 ALLOWED_AFTER_PREPOSITION = {"data", "dataset", "next", "records", "rows", "table", "file", "groups", "values",
-                             "days", "weeks", "months", "years", "periods", "columns", "variables"}
+                             "days", "weeks", "months", "years", "periods", "columns", "variables", "total"}
 
 
 def _column_values(csv_path: str) -> dict[str, list[str]]:

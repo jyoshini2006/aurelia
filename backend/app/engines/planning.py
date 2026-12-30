@@ -7,6 +7,8 @@ executed here.
 """
 from __future__ import annotations
 
+from . import wording
+
 import difflib
 import re
 from typing import Any
@@ -151,6 +153,10 @@ def _find_agg(question: str) -> str | None:
     return None
 
 
+def _refusal_text(column: str) -> str:
+    return f"{column} is an identifier, so adding or averaging it has no meaning."
+
+
 class Planner:
     def __init__(self) -> None:
         self.model = get_local_model()
@@ -158,9 +164,11 @@ class Planner:
     # ---------- public API ----------
     def create_plan(self, question: str, profile: dict[str, Any]) -> dict[str, Any]:
         q = " ".join(question.split())
-        ql = q.lower()
-        q_tokens = tokens(q)
-        classification = self.model.classify(q)
+        columns = [c["name"] for c in profile["column_profiles"]]
+        planning_text = wording.rephrase(q, columns, list(profile.get("numeric_columns", [])))
+        ql = planning_text.lower()
+        q_tokens = tokens(planning_text)
+        classification = self.model.classify(planning_text)
         intent = self._override_intent(ql, q_tokens, classification["intent"])
         base: dict[str, Any] = {
             "intent": intent,
@@ -199,6 +207,20 @@ class Planner:
             )
 
         numeric_cols, categorical_cols, date_cols = self._column_groups(profile)
+
+        if intent != "missing_values":
+            problem = None
+            identifier = wording.measured_identifier(ql, columns)
+            unknown = wording.unknown_group(ql, columns, set(METRIC_LEXICON)) if intent in ("descriptive", "group_aggregate", "top_n") else None
+            # Leave missing measures and already-named groups to the normal clarification steps.
+            if unknown and (self._best_metric_matches(ql, numeric_cols)[1] or match_columns(ql, categorical_cols)):
+                unknown = None
+            if identifier:
+                problem = _refusal_text(identifier)
+            elif unknown:
+                problem = f"There is no column called '{unknown}', so I cannot group by it."
+            if problem:
+                return self._finish({**base, "status": "needs_clarification", "clarification_question": problem}, profile, classification)
 
         if intent == "missing_values":
             plan = {**base, "target": None}
@@ -267,6 +289,8 @@ class Planner:
                 return "ambiguous"
         if has(r"\b(missing|null|nulls|empty|blank|nan)\b"):
             return "missing_values"
+        if has(r"^(count|total|sum|add)\b") or has(r"\btotal\b.*\bvalues\b"):
+            return "group_aggregate" if has(r"\b(by|per|each|every|across)\b") else "descriptive"
         if has(r"\b(cluster|clustering|k-?means|segment the|segment customers|segments|customer segments|similar rows|group similar)\b"):
             return "clustering"
         if has(r"\b(outlier|outliers|anomal|unusual observation|unusual pattern|extreme value|abnormal)\b"):
@@ -296,7 +320,8 @@ class Planner:
 
     def _column_groups(self, profile: dict[str, Any]) -> tuple[list[str], list[str], list[str]]:
         by_name = {c["name"]: c for c in profile["column_profiles"]}
-        numeric = [c for c in profile.get("numeric_columns", []) if by_name.get(c, {}).get("role_hint") != "identifier"]
+        numeric = [c for c in profile.get("numeric_columns", [])
+                   if by_name.get(c, {}).get("role_hint") != "identifier" and not wording.is_identifier(c)]
         categorical = [
             c for c in profile.get("categorical_columns", [])
             if 2 <= by_name[c]["unique_count"] <= 200 and by_name[c]["role_hint"] != "identifier"
